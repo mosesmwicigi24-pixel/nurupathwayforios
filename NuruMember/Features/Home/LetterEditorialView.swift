@@ -274,8 +274,15 @@ struct LetterEditorialView: View {
         .quickLookPreview($pdfFile)
         .onAppear {
             ReadingAppearance.shared.refresh()
-            let next = ListenReading(pieces: ReaderListen.letter(letter))
+            let next = ReaderNarration.deviceReading(ReaderListen.letter(letter))
             if next != listen { listen = next }
+        }
+        // Brian (ReaderNarration): the member's own letter, read by the
+        // server's narration once its manifest lands; any refusal keeps the
+        // device voice.
+        .task(id: letter.letterId) {
+            let brian = await ReaderNarration.load(.letter(letterId: letter.letterId))
+            if !Task.isCancelled, ReaderNarration.mayReplace(listen, with: brian), let brian { listen = brian }
         }
         // Closing the letter (or turning to another) stops the voice; going
         // to the background does not.

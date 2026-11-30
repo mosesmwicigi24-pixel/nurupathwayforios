@@ -83,8 +83,15 @@ struct DevotionalView: View {
         .task { if vm.devotional == nil { await vm.load() } }
         .onAppear { ReadingAppearance.shared.refresh() }
         .onChange(of: vm.devotional?.devotionalId, initial: true) { _, _ in
-            let next = vm.devotional.map { ListenReading(pieces: ReaderListen.devotional($0)) } ?? .empty
+            let next = vm.devotional.map { ReaderNarration.deviceReading(ReaderListen.devotional($0)) } ?? .empty
             if next != listen { listen = next }
+        }
+        // Brian (ReaderNarration): today's devotional read by the server's
+        // narration once its manifest lands; any refusal keeps the device voice.
+        .task(id: vm.devotional?.devotionalId) {
+            guard vm.devotional != nil else { return }
+            let brian = await ReaderNarration.load(.devotional)
+            if !Task.isCancelled, ReaderNarration.mayReplace(listen, with: brian), let brian { listen = brian }
         }
         // Leaving the devotional — or its words changing — stops the voice;
         // going to the background does not.

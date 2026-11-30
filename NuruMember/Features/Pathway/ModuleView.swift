@@ -630,6 +630,10 @@ struct ModuleView: View {
             // lesson — or its words changing — stops the voice; going to the
             // background does not.
             .onChange(of: vm.detail?.moduleId, initial: true) { _, _ in rebuildListen() }
+            // Brian (ReaderNarration): the server reads the lesson once its
+            // manifest lands — behind the same gate as the lesson itself;
+            // any refusal keeps the device voice.
+            .task(id: vm.detail?.moduleId) { await fetchNarration() }
             .onChange(of: listen.key) { old, _ in ReadAloud.shared.leave(old) }
             .onDisappear { ReadAloud.shared.leave(listen.key) }
             .onAppear { ReadingAppearance.shared.refresh() }
@@ -835,8 +839,15 @@ struct ModuleView: View {
     }
 
     private func rebuildListen() {
-        let next = vm.detail.map { ListenReading(pieces: ReaderListen.module($0)) } ?? .empty
+        let next = vm.detail.map { ReaderNarration.deviceReading(ReaderListen.module($0)) } ?? .empty
         if next != listen { listen = next }
+    }
+
+    private func fetchNarration() async {
+        guard let id = vm.detail?.moduleId else { return }
+        let brian = await ReaderNarration.load(.lesson(moduleId: id))
+        guard !Task.isCancelled, vm.detail?.moduleId == id else { return }
+        if ReaderNarration.mayReplace(listen, with: brian), let brian { listen = brian }
     }
 
     /// The Listen pill: one voice at a time — the lesson's own narration

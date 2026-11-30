@@ -202,6 +202,11 @@ enum LiturgyAudioSource: Equatable {
     /// (LiturgyVoice.swift) plays this exactly like synthesis — same session
     /// hold, ducking, interruption handling, state machine.
     case recorded(URL)
+    /// Brian (ReaderNarration.swift): the server's narration of the member's
+    /// own liturgy for today, played by ReadAloud — the plans' player and its
+    /// fallback. `fallback` is the device voice's segments, spoken when the
+    /// player cannot start (as today, before Brian).
+    case narrated(ListenReading, fallback: [LiturgySpeechSegment])
 
     /// Recorded audio is ALWAYS preferred over synthesis when present. Most
     /// bands, most of the time, have no recording — seven bands a day is 49 a
@@ -214,5 +219,20 @@ enum LiturgyAudioSource: Equatable {
             return .recorded(url)
         }
         return .synthesized(segments)
+    }
+}
+
+// MARK: - Brian (the server's narration) — between the pastor's voice and the device's
+
+extension LiturgyAudioSource {
+    /// The ladder with Brian on it: the pastor's own recording FIRST, always;
+    /// then Brian when his narration of today's liturgy has landed; then the
+    /// device voice. Brian replaces only the device voice — never the pastor.
+    static func preferred(recordedUrlString: String?, narration: ListenReading?,
+                          segments: [LiturgySpeechSegment]) -> LiturgyAudioSource {
+        let base = preferred(recordedUrlString: recordedUrlString, segments: segments)
+        guard case .synthesized = base, let narration, narration.narration != nil,
+              !narration.words.isEmpty else { return base }
+        return .narrated(narration, fallback: segments)
     }
 }
