@@ -325,8 +325,11 @@ struct PlanNarration: Equatable {
     let day: Int
     let part: String
     var version: String? = nil
+    /// Another reader's narration route (ReaderNarration.swift); nil for a plan part.
+    var route: String? = nil
 
     var path: String? {
+        if let route { return route }
         guard UUID(uuidString: planId) != nil, (1...366).contains(day), ["word", "respond"].contains(part) else { return nil }
         return "growth/plans/\(planId)/days/\(day)/narration/\(part)"
     }

@@ -44,6 +44,9 @@ final class LiturgyVoiceEngine: NSObject, ObservableObject {
     /// Public var (not private(set)): the card clears it once its toast
     /// auto-dismisses.
     @Published var declineReason: String?
+    /// The device's own voice is reading (not the pastor, not Brian) — the
+    /// card names it, as the plan reader's bar does ("Device voice").
+    @Published private(set) var deviceVoice = false
 
     private let synthesizer = AVSpeechSynthesizer()
     private var pendingUtteranceCount = 0
@@ -51,6 +54,8 @@ final class LiturgyVoiceEngine: NSObject, ObservableObject {
 
     private var recordedPlayer: AVPlayer?
     private var recordedEndObserver: NSObjectProtocol?
+    /// Brian's reading in ReadAloud, followed while it is this engine's.
+    private var narratedObserver: AnyCancellable?
 
     private var interruptionObserver: NSObjectProtocol?
     private var broadcastObserver: AnyCancellable?
@@ -101,6 +106,10 @@ final class LiturgyVoiceEngine: NSObject, ObservableObject {
         synthesizer.stopSpeaking(at: .immediate)
         recordedPlayer?.pause()
         teardownRecorded()
+        if case .narrated(let reading, _) = pendingSource {
+            narratedObserver = nil
+            ReadAloud.shared.leave(reading.key)
+        }
         finish()
     }
 
@@ -121,6 +130,17 @@ final class LiturgyVoiceEngine: NSObject, ObservableObject {
             declineReason = "You're live right now — the liturgy voice will wait until your broadcast ends."
             return
         }
+        // Brian: ReadAloud holds its own session and Radio, as for a plan.
+        // If it cannot start (the church is live), the device voice reads.
+        if case .narrated(let reading, let fallback) = source {
+            if startNarrated(reading) {
+                pendingSource = source
+                state = next
+            } else {
+                start(.synthesized(fallback))
+            }
+            return
+        }
         do {
             try VoiceAudioSession.activate(.playback, mode: .spokenAudio, options: [.duckOthers])
             holdsSession = true
@@ -137,7 +157,9 @@ final class LiturgyVoiceEngine: NSObject, ObservableObject {
         switch source {
         case .synthesized(let segments): speakAll(segments)
         case .recorded(let url): playRecorded(url)
+        case .narrated: break   // started above
         }
+        if case .synthesized = source { deviceVoice = true }
         state = next
     }
 
@@ -154,6 +176,11 @@ final class LiturgyVoiceEngine: NSObject, ObservableObject {
         let next = state.applying(.resume)
         guard next != state else { return }
         resumeUnderlying()
+        if case .narrated = pendingSource {
+            // ReadAloud resumes (or declines) on its own terms; follow it.
+            if ReadAloud.shared.status == .playing { state = next }
+            return
+        }
         RadioCenter.shared.duck()
         duckedRadio = true
         state = next
@@ -163,6 +190,7 @@ final class LiturgyVoiceEngine: NSObject, ObservableObject {
         switch pendingSource {
         case .synthesized: if synthesizer.isSpeaking { synthesizer.pauseSpeaking(at: .word) }
         case .recorded: recordedPlayer?.pause()
+        case .narrated: ReadAloud.shared.pause()
         case nil: break
         }
     }
@@ -171,6 +199,7 @@ final class LiturgyVoiceEngine: NSObject, ObservableObject {
         switch pendingSource {
         case .synthesized: if synthesizer.isPaused { synthesizer.continueSpeaking() }
         case .recorded: recordedPlayer?.play()
+        case .narrated: ReadAloud.shared.resume()
         case nil: break
         }
     }
@@ -182,6 +211,8 @@ final class LiturgyVoiceEngine: NSObject, ObservableObject {
         state = .idle
         pendingSource = nil
         pendingUtteranceCount = 0
+        narratedObserver = nil
+        deviceVoice = false
         if duckedRadio { RadioCenter.shared.unduck(); duckedRadio = false }
         if holdsSession { holdsSession = false; VoiceAudioSession.release() }
     }
@@ -219,6 +250,34 @@ final class LiturgyVoiceEngine: NSObject, ObservableObject {
         guard let chosen = LiturgyVoiceSelector.choose(from: candidates) else { return nil }
         return AVSpeechSynthesisVoice(identifier: chosen.identifier)
     }()
+
+    // MARK: - Brian (ReaderNarration — the plans' player, ReadAloud)
+
+    /// Hand Brian's reading to ReadAloud and follow it: its pauses (a call,
+    /// Radio, VoiceOver), its device-voice fallback, and its end.
+    private func startNarrated(_ reading: ListenReading) -> Bool {
+        let player = ReadAloud.shared
+        player.play(reading)
+        guard player.key == reading.key, player.status == .playing else { return false }
+        narratedObserver = player.$status.combineLatest(player.$key, player.$deviceFallback)
+            .sink { [weak self] _, _, _ in
+                // @Published emits before the change lands: read it after.
+                Task { @MainActor [weak self] in self?.followNarrated(reading.key) }
+            }
+        return true
+    }
+
+    private func followNarrated(_ key: String) {
+        guard case .narrated(let reading, _) = pendingSource, reading.key == key else { return }
+        let player = ReadAloud.shared
+        guard player.key == key, player.status != .idle else { finish(); return }
+        deviceVoice = player.deviceFallback
+        switch (state, player.status) {
+        case (.playing, .paused): state = state.applying(.pause)
+        case (.paused, .playing): state = state.applying(.resume)
+        default: break
+        }
+    }
 
     // MARK: - Recorded (a pastor's own voice — live, see file header)
 

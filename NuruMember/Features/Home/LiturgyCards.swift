@@ -14,6 +14,9 @@ struct HomeLiturgyCard: View {
     @EnvironmentObject private var auth: AuthStore
     @State private var lit: HomeLiturgy?
     @StateObject private var voice = LiturgyVoiceEngine()
+    /// Brian's reading of today's own liturgy (ReaderNarration), once its
+    /// manifest lands; nil keeps Listen on the device voice.
+    @State private var brian: ListenReading?
     @State private var showRecordingsManager = false
 
     /// Admin/SuperAdmin only — narrower than the Instructor+ ladder used for
@@ -123,6 +126,13 @@ struct HomeLiturgyCard: View {
             voice.stop()   // a fresh fetch replaces the text — never keep reading the old one
             lit = try? await MemberAPI.homeLiturgy()
         }
+        // Brian for the liturgy on the card: fetched again whenever its words change.
+        .task(id: lit.map { brianKey($0) }) {
+            brian = nil
+            guard lit != nil else { return }
+            let reading = await ReaderNarration.load(.liturgy)
+            if !Task.isCancelled { brian = reading }
+        }
         .onChange(of: scenePhase) { _, phase in
             // The tab shell keeps Home alive for the whole session — without
             // this an overnight-resident app shows yesterday's card forever.
@@ -210,6 +220,13 @@ struct HomeLiturgyCard: View {
                 .lineLimit(1)
             Spacer(minLength: 0)
             if canManageRecordings { recordManageButton }
+            if voice.deviceVoice {
+                // Named, as the plan reader's bar names it.
+                Text("Device voice")
+                    .font(.inter(11, .semibold))
+                    .foregroundStyle(onPhoto ? Color(hex: 0xF2DDA0) : Color(hex: 0xA8861C))
+                    .lineLimit(1)
+            }
             listenButton(lit)
         }
     }
@@ -253,6 +270,21 @@ struct HomeLiturgyCard: View {
             line: lit.line, charge: lit.charge,
             verseLineText: lit.verseLine?.text, verseLineReference: lit.verseLine?.reference,
             scriptureRef: lit.scriptureRef))
+    }
+
+    /// What Listen plays: Brian when his narration of today's liturgy has
+    /// landed, else the device voice (spokenSource). The recording is passed
+    /// as nil for the reason spokenSource gives — the pastor's word keeps its
+    /// own control, and Brian never stands in for it.
+    private func listenSource(for lit: HomeLiturgy) -> LiturgyAudioSource {
+        guard case .synthesized(let segments) = spokenSource(for: lit) else { return spokenSource(for: lit) }
+        return .preferred(recordedUrlString: nil, narration: brian, segments: segments)
+    }
+
+    /// Which liturgy Brian was fetched for — a new composition fetches again.
+    private func brianKey(_ lit: HomeLiturgy) -> String {
+        [lit.part, lit.band ?? "", lit.line, lit.charge ?? "", lit.verseLine?.text ?? "", lit.scriptureRef ?? ""]
+            .joined(separator: "|")
     }
 
     /// The pastor's own standing word for THIS hour — a separate thing from
@@ -312,7 +344,7 @@ struct HomeLiturgyCard: View {
     private func listenButton(_ lit: HomeLiturgy) -> some View {
         Button {
             Haptics.tap()
-            voice.toggle(spokenSource(for: lit))
+            voice.toggle(listenSource(for: lit))
         } label: {
             Icon(listenIcon, size: 14, color: Color(hex: 0xF2DDA0))
                 .frame(width: 24, height: 24)
@@ -321,7 +353,8 @@ struct HomeLiturgyCard: View {
         }
         .buttonStyle(.pressable)
         .accessibilityLabel(listenAccessibilityLabel)
-        .accessibilityHint("Reads the words shown above aloud, on this device.")
+        .accessibilityHint(brian == nil ? "Reads the words shown above aloud, on this device."
+                                        : "Reads the words shown above aloud.")
     }
 }
 

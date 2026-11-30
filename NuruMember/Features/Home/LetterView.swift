@@ -111,8 +111,13 @@ struct LetterView: View {
         }
         .sheet(isPresented: $showArchive) { LetterArchiveView() }
         .onAppear {
-            let next = ListenReading(pieces: ReaderListen.classicLetter(letter))
+            let next = ReaderNarration.deviceReading(ReaderListen.classicLetter(letter))
             if next != listen { listen = next }
+        }
+        // Brian (ReaderNarration), as the editorial letter.
+        .task(id: letter.letterId) {
+            let brian = await ReaderNarration.load(.letter(letterId: letter.letterId))
+            if !Task.isCancelled, ReaderNarration.mayReplace(listen, with: brian), let brian { listen = brian }
         }
         .onDisappear { ReadAloud.shared.leave(listen.key) }
         .onAppear {
